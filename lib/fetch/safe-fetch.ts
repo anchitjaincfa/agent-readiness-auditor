@@ -1,7 +1,7 @@
 import { promises as dns } from "node:dns";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { Readable, Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
@@ -185,6 +185,13 @@ export const nodeTransport: SafeTransport = (target, init) =>
   new Promise((resolve, reject) => {
     const request = target.url.protocol === "https:" ? httpsRequest : httpRequest;
     const connectionHostname = target.url.hostname.replace(/^\[/, "").replace(/\]$/, "");
+    const pinnedLookup: LookupFunction = (_hostname, options, callback) => {
+      if ("all" in options && options.all === true) {
+        callback(null, [{ address: target.pinned.address, family: target.pinned.family }]);
+        return;
+      }
+      callback(null, target.pinned.address, target.pinned.family);
+    };
     const options: RequestOptions = {
       protocol: target.url.protocol,
       hostname: connectionHostname,
@@ -198,7 +205,7 @@ export const nodeTransport: SafeTransport = (target, init) =>
         "accept-encoding": "gzip, deflate, br",
       },
       servername: isIP(connectionHostname) ? undefined : connectionHostname,
-      lookup: (_hostname, _options, callback) => callback(null, target.pinned.address, target.pinned.family),
+      lookup: pinnedLookup,
       agent: false,
     };
     let firstSemanticError: SafeFetchError | undefined;

@@ -86,7 +86,7 @@ No environment variable is required.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `NEXT_PUBLIC_SITE_URL` | No | Public origin for `robots.txt` and `sitemap.xml`; defaults to `http://localhost:3000` and never infers Vercel preview hosts. |
+| `NEXT_PUBLIC_SITE_URL` | No | Public origin for canonical URLs, product metadata, `robots.txt`, and `sitemap.xml`; otherwise uses a strictly validated Vercel production hostname, then localhost for development. |
 
 Use an origin such as `https://auditor.example.com`, without credentials or a path. Never configure the trust boundary or fixture allowlist from a public variable.
 
@@ -98,8 +98,8 @@ For remote-only work, use feature branches and pull requests. Connect the privat
 
 ## Fixtures
 
-- `/fixtures/good`: Northstar Supply&apos;s Meridian Field Pack, with aligned visible facts, Product JSON-LD, Open Graph product tags, policies, and an explicit cart form.
-- `/fixtures/broken`: Fogline Goods&apos; Drift Shell, with ambiguous containers, contradictory stock copy, and deliberately missing commerce semantics.
+- `/fixtures/good`: Northstar Supply's Meridian Field Pack, with aligned visible facts, Product JSON-LD, Open Graph product tags, policies, and an explicit cart form.
+- `/fixtures/broken`: Fogline Goods' Drift Shell, with ambiguous containers, contradictory stock copy, and deliberately missing commerce semantics.
 - `/fixtures/broken?regressed=1`: removes one additional visible fact for rescan comparison; it cannot change execution trust.
 - `POST /fixtures/cart`: accepts only the fixed Northstar line and returns deterministic JSON. `GET` returns `405`; no state or payment exists.
 

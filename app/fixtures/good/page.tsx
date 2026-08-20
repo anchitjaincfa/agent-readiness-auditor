@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { absolutePublicUrl } from "../public-base";
 import styles from "./good.module.css";
 
 export const metadata: Metadata = {
@@ -7,13 +8,14 @@ export const metadata: Metadata = {
   description: "A server-rendered, agent-readable product fixture for the Meridian Field Pack.",
 };
 
-const product = {
+function productData(canonicalUrl: string, imageUrl: string) {
+  return {
   "@context": "https://schema.org",
   "@type": "Product",
-  "@id": "/fixtures/good#product",
+  "@id": `${canonicalUrl}#product`,
   name: "Meridian Field Pack",
   description: "A weather-ready 18-liter day pack with a suspended laptop sleeve, field-repairable hardware, and a lifetime repair promise.",
-  image: ["/fixtures/good#product-image"],
+  image: [imageUrl],
   sku: "NS-MFP-24-SAGE",
   mpn: "MFP-24-SAGE",
   brand: { "@type": "Brand", name: "Northstar Supply" },
@@ -29,7 +31,7 @@ const product = {
   },
   offers: {
     "@type": "Offer",
-    url: "/fixtures/good",
+    url: canonicalUrl,
     price: "148.00",
     priceCurrency: "USD",
     availability: "https://schema.org/InStock",
@@ -54,17 +56,22 @@ const product = {
       returnFees: "https://schema.org/FreeReturn",
     },
   },
-};
+  };
+}
 
 export default function GoodFixturePage() {
+  const canonicalUrl = absolutePublicUrl("/fixtures/good");
+  const imageUrl = absolutePublicUrl("/fixtures/good/product-image");
+  const product = productData(canonicalUrl, imageUrl);
+
   return (
     <>
-      <link rel="canonical" href="/fixtures/good" />
+      <link rel="canonical" href={canonicalUrl} />
       <meta property="og:type" content="product" />
       <meta property="og:title" content="Meridian Field Pack" />
       <meta property="og:description" content="Weather-ready 18-liter day pack from Northstar Supply." />
-      <meta property="og:url" content="/fixtures/good" />
-      <meta property="og:image" content="/fixtures/good#product-image" />
+      <meta property="og:url" content={canonicalUrl} />
+      <meta property="og:image" content={imageUrl} />
       <meta property="product:brand" content="Northstar Supply" />
       <meta property="product:retailer_item_id" content="NS-MFP-24-SAGE" />
       <meta property="product:price:amount" content="148.00" />

@@ -59,26 +59,19 @@ export function isAuditResult(value: unknown): value is AuditResult {
   const limitations = record(result.limitations);
   if (!execution || !target || !coverage || !limitations) return false;
 
-  const executionShape =
-    oneOf(execution.kind, ["inferred", "owned-fixture"]) &&
-    oneOf(execution.qualifier, ["inferred", "executed"]) &&
-    oneOf(execution.mutationPolicy, ["read-only", "fixture-only"]) &&
-    oneOf(execution.verifiedBy, ["none", "server-route-allowlist"]) &&
-    text(execution.statement, 2000);
-  if (!executionShape) return false;
-  if (
-    execution.qualifier === "executed" &&
-    !(
-      execution.kind === "owned-fixture" &&
-      execution.mutationPolicy === "fixture-only" &&
-      execution.verifiedBy === "server-route-allowlist"
-    )
-  ) return false;
-  if (
-    execution.qualifier === "inferred" &&
+  const inferredExecution =
     execution.kind === "inferred" &&
-    (execution.mutationPolicy !== "read-only" || execution.verifiedBy !== "none")
-  ) return false;
+    execution.qualifier === "inferred" &&
+    execution.mutationPolicy === "read-only" &&
+    execution.verifiedBy === "none";
+  const fixtureExecution =
+    execution.kind === "owned-fixture" &&
+    execution.qualifier === "executed" &&
+    execution.mutationPolicy === "fixture-only" &&
+    execution.verifiedBy === "server-route-allowlist";
+  if (!(inferredExecution || fixtureExecution) || !text(execution.statement, 2000)) {
+    return false;
+  }
 
   if (
     !text(result.id, 300) ||
@@ -326,7 +319,7 @@ export function removeStoredAudit(localId: string): void {
 
 function sanitizeText(value: unknown, max: number): string {
   return typeof value === "string"
-    ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max)
+    ? value.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, max)
     : "";
 }
 

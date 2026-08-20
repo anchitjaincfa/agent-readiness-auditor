@@ -16,6 +16,10 @@ import {
 
 type RunnerState = "preparing" | "running" | "complete" | "cancelled" | "error";
 
+const MAX_STREAM_BYTES = 1024 * 1024;
+const MAX_NDJSON_LINE_CHARS = 512 * 1024;
+const MAX_TRACE_EVENTS = 300;
+
 const ERROR_CODES: AuditError["code"][] = [
   "INVALID_URL",
   "PRIVATE_NETWORK",
@@ -27,6 +31,13 @@ const ERROR_CODES: AuditError["code"][] = [
   "INTERNAL",
   "NOT_IMPLEMENTED",
 ];
+
+class StreamLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StreamLimitError";
+  }
+}
 
 function safeExternalUrl(value: string): string | null {
   if (!value || value.length > 2048) return null;
@@ -50,9 +61,13 @@ function isTrace(value: unknown): value is TraceEvent {
   const trace = value as Partial<TraceEvent>;
   return (
     typeof trace.id === "string" &&
+    trace.id.length <= 300 &&
     typeof trace.label === "string" &&
+    trace.label.length <= 1000 &&
     typeof trace.detail === "string" &&
+    trace.detail.length <= 6000 &&
     typeof trace.observedAt === "string" &&
+    trace.observedAt.length <= 100 &&
     ["safety", "retrieval", "extraction", "traversal", "scoring"].includes(trace.phase || "") &&
     ["pass", "warn", "fail", "skipped", "not-tested", "running"].includes(trace.status || "")
   );
@@ -71,6 +86,7 @@ function readStreamEvent(value: unknown): AuditStreamEvent | null {
     const error = event.error as Partial<AuditError>;
     if (
       typeof error.message === "string" &&
+      error.message.length <= 4000 &&
       typeof error.code === "string" &&
       ERROR_CODES.includes(error.code as AuditError["code"])
     ) {
@@ -85,6 +101,56 @@ function readStreamEvent(value: unknown): AuditStreamEvent | null {
     }
   }
   return null;
+}
+
+function statusError(response: Response): AuditError {
+  if (response.status === 429) {
+    const retryAfter = response.headers.get("retry-after");
+    return {
+      code: "RATE_LIMITED",
+      message: retryAfter
+        ? `The audit service is rate limited. Retry after ${retryAfter}.`
+        : "The audit service is rate limited. Please wait before retrying.",
+      recoverable: true,
+    };
+  }
+  if (response.status === 413) {
+    return {
+      code: "TOO_LARGE",
+      message: "The audit service rejected a response that was too large to process safely.",
+      recoverable: false,
+    };
+  }
+  const status = response.statusText
+    ? `HTTP ${response.status} ${response.statusText}`
+    : `HTTP ${response.status}`;
+  return {
+    code: response.status >= 500 ? "INTERNAL" : "FETCH_BLOCKED",
+    message: `The audit service returned ${status} without a valid audit error.`,
+    recoverable: response.status >= 500 || response.status === 408,
+  };
+}
+
+async function readBoundedText(body: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      output += decoder.decode();
+      return output;
+    }
+    totalBytes += value.byteLength;
+    if (totalBytes > MAX_STREAM_BYTES) {
+      await reader.cancel();
+      throw new StreamLimitError(
+        `The audit response exceeded the ${MAX_STREAM_BYTES.toLocaleString()} byte browser safety limit.`,
+      );
+    }
+    output += decoder.decode(value, { stream: true });
+  }
 }
 
 function phaseLabel(phase: TraceEvent["phase"]): string {
@@ -125,12 +191,21 @@ export function AuditRunner({
     setState("running");
 
     let terminalSeen = false;
+    const traceIds = new Set<string>();
     const consume = (raw: unknown): boolean => {
       if (controllerRef.current !== controller) return true;
       if (terminalSeen || terminalRef.current) return true;
       const event = readStreamEvent(raw);
       if (!event) throw new Error("The audit service returned an invalid event.");
       if (event.type === "trace") {
+        if (!traceIds.has(event.trace.id)) {
+          if (traceIds.size >= MAX_TRACE_EVENTS) {
+            throw new StreamLimitError(
+              `The audit emitted more than ${MAX_TRACE_EVENTS} unique trace events. The stream was stopped to protect this browser.`,
+            );
+          }
+          traceIds.add(event.trace.id);
+        }
         setTraces((current) => {
           const existing = current.findIndex((trace) => trace.id === event.trace.id);
           if (existing === -1) return [...current, event.trace];
@@ -190,34 +265,86 @@ export function AuditRunner({
         signal: controller.signal,
       });
 
+      const declaredLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_STREAM_BYTES) {
+        await response.body?.cancel();
+        throw new StreamLimitError(
+          `The audit response declared more than ${MAX_STREAM_BYTES.toLocaleString()} bytes and was stopped.`,
+        );
+      }
+
       const contentType = response.headers.get("content-type") || "";
       if (contentType.includes("application/json") || !response.body) {
-        const payload: unknown = await response.json().catch(() => null);
-        if (payload) consume(payload);
-        else {
-          consume({
-            type: "error",
-            error: {
-              code: "INTERNAL",
-              message: `Audit service returned HTTP ${response.status} without a readable error.`,
-              recoverable: response.status >= 500,
-            },
-          });
+        let payload: unknown = null;
+        if (response.body) {
+          const bodyText = await readBoundedText(response.body);
+          try {
+            payload = JSON.parse(bodyText) as unknown;
+          } catch {
+            payload = null;
+          }
         }
+        if (payload && readStreamEvent(payload)) {
+          consume(payload);
+        } else {
+          consume(
+            response.ok
+              ? {
+                  type: "error",
+                  error: {
+                    code: "INTERNAL",
+                    message: "The audit service returned JSON that did not match the audit protocol.",
+                    recoverable: true,
+                  },
+                }
+              : { type: "error", error: statusError(response) },
+          );
+        }
+        return;
+      }
+
+      if (!response.ok) {
+        await response.body.cancel();
+        consume({ type: "error", error: statusError(response) });
         return;
       }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let totalBytes = 0;
       while (true) {
         const { done, value } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
+        if (done) {
+          buffer += decoder.decode();
+        } else {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_STREAM_BYTES) {
+            await reader.cancel();
+            throw new StreamLimitError(
+              `The audit stream exceeded the ${MAX_STREAM_BYTES.toLocaleString()} byte browser safety limit.`,
+            );
+          }
+          buffer += decoder.decode(value, { stream: true });
+        }
+
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
+        if (buffer.length > MAX_NDJSON_LINE_CHARS) {
+          await reader.cancel();
+          throw new StreamLimitError(
+            `An audit event exceeded the ${MAX_NDJSON_LINE_CHARS.toLocaleString()} character safety limit.`,
+          );
+        }
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed) continue;
+          if (trimmed.length > MAX_NDJSON_LINE_CHARS) {
+            await reader.cancel();
+            throw new StreamLimitError(
+              `An audit event exceeded the ${MAX_NDJSON_LINE_CHARS.toLocaleString()} character safety limit.`,
+            );
+          }
           if (consume(JSON.parse(trimmed) as unknown)) {
             await reader.cancel();
             return;
@@ -238,7 +365,7 @@ export function AuditRunner({
       if (!terminalRef.current) {
         terminalRef.current = true;
         setError({
-          code: "INTERNAL",
+          code: caught instanceof StreamLimitError ? "TOO_LARGE" : "INTERNAL",
           message: caught instanceof Error ? caught.message : "The audit could not be completed.",
           recoverable: true,
         });

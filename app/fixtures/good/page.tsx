@@ -120,16 +120,25 @@ export default function GoodFixturePage() {
               <p className={styles.price}><data value="148.00">$148.00</data> <span>USD</span></p>
               <p className={styles.stock}><span aria-hidden="true" /> In stock — ready to ship</p>
 
-              <div className={styles.variants}>
-                <p id="color-label">Color: <strong>Alpine Sage</strong></p>
-                <ul aria-labelledby="color-label">
-                  <li className={styles.active}>Alpine Sage</li><li>Canyon Ochre</li><li>Night Ink</li>
-                </ul>
-              </div>
-
               <form className={styles.cartForm} action="/fixtures/cart" method="post" data-agent-action="add-to-cart" data-owned-fixture="northstar-cart-v1">
                 <input type="hidden" name="sku" value="NS-MFP-24-SAGE" />
-                <input type="hidden" name="variant" value="alpine-sage" />
+                <fieldset className={styles.variants}>
+                  <legend>Color</legend>
+                  <div>
+                    <label className={styles.active}>
+                      <input type="radio" name="variant" value="alpine-sage" defaultChecked />
+                      Alpine Sage
+                    </label>
+                    <label className={styles.unavailable}>
+                      <input type="radio" name="variant" value="canyon-ochre" disabled />
+                      Canyon Ochre <span>Unavailable in demo</span>
+                    </label>
+                    <label className={styles.unavailable}>
+                      <input type="radio" name="variant" value="night-ink" disabled />
+                      Night Ink <span>Unavailable in demo</span>
+                    </label>
+                  </div>
+                </fieldset>
                 <label htmlFor="quantity">Quantity</label>
                 <select id="quantity" name="quantity" defaultValue="1">
                   <option value="1">1</option><option value="2">2</option><option value="3">3</option>

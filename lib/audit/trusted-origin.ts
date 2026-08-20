@@ -9,6 +9,7 @@ export interface ServerEnvironment {
   NEXT_PUBLIC_SITE_URL?: string;
   VERCEL_PROJECT_PRODUCTION_URL?: string;
   VERCEL_URL?: string;
+  VERCEL_ENV?: string;
   NODE_ENV?: string;
 }
 
@@ -30,19 +31,32 @@ function parseCandidate(raw: string, source: keyof ServerEnvironment, production
 }
 
 export function trustedOriginFromEnv(environment: ServerEnvironment = process.env): TrustedOrigin | null {
-  const production = environment.NODE_ENV === "production";
+  const vercelEnvironment = environment.VERCEL_ENV?.trim().toLowerCase();
+  const secureDeployment =
+    environment.NODE_ENV === "production"
+    || vercelEnvironment === "production"
+    || vercelEnvironment === "preview";
+  const vercelCandidates: Array<[keyof ServerEnvironment, string | undefined]> = vercelEnvironment === "production"
+    ? [
+        ["VERCEL_PROJECT_PRODUCTION_URL", environment.VERCEL_PROJECT_PRODUCTION_URL],
+        ["VERCEL_URL", environment.VERCEL_URL],
+      ]
+    : vercelEnvironment
+      ? [["VERCEL_URL", environment.VERCEL_URL]]
+      : environment.NODE_ENV === "production"
+        ? [
+            ["VERCEL_PROJECT_PRODUCTION_URL", environment.VERCEL_PROJECT_PRODUCTION_URL],
+            ["VERCEL_URL", environment.VERCEL_URL],
+          ]
+        : [["VERCEL_URL", environment.VERCEL_URL]];
   const candidates: Array<[keyof ServerEnvironment, string | undefined]> = [
     ["NEXT_PUBLIC_SITE_URL", environment.NEXT_PUBLIC_SITE_URL],
-    ["VERCEL_PROJECT_PRODUCTION_URL", environment.VERCEL_PROJECT_PRODUCTION_URL],
-    ["VERCEL_URL", environment.VERCEL_URL],
+    ...vercelCandidates,
   ];
   for (const [source, raw] of candidates) {
     if (!raw?.trim()) continue;
-    const url = parseCandidate(raw.trim(), source, production);
-    if (url) {
-      const trusted: TrustedOrigin = { url, [trustedOriginBrand]: true };
-      return Object.freeze(trusted);
-    }
+    const url = parseCandidate(raw.trim(), source, secureDeployment);
+    if (url) return Object.freeze({ url, [trustedOriginBrand]: true });
   }
   return null;
 }

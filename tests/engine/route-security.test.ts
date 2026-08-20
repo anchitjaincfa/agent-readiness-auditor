@@ -86,21 +86,90 @@ describe("trusted canonical route origin", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
-  it("uses public-base precedence and validates production environment values", () => {
+  it("uses explicit configuration, stable production, and current preview origins", () => {
     expect(trustedOriginFromEnv({
       NEXT_PUBLIC_SITE_URL: "https://configured.example",
       VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
       VERCEL_URL: "preview-a.vercel.app",
+      VERCEL_ENV: "preview",
       NODE_ENV: "production",
     })?.url.href).toBe("https://configured.example/");
     expect(trustedOriginFromEnv({
       VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
-      VERCEL_URL: "preview-a.vercel.app",
+      VERCEL_URL: "production-hash.vercel.app",
+      VERCEL_ENV: "production",
       NODE_ENV: "production",
     })?.url.href).toBe("https://production.vercel.app/");
-    expect(trustedOriginFromEnv({ VERCEL_URL: "preview-a.vercel.app", NODE_ENV: "production" })?.url.href).toBe("https://preview-a.vercel.app/");
+    expect(trustedOriginFromEnv({
+      VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
+      VERCEL_URL: "preview-a.vercel.app",
+      VERCEL_ENV: "preview",
+      NODE_ENV: "production",
+    })?.url.href).toBe("https://preview-a.vercel.app/");
+    expect(trustedOriginFromEnv({
+      VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
+      VERCEL_ENV: "preview",
+      NODE_ENV: "production",
+    })).toBeNull();
     expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "production" })).toBeNull();
     expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "development" })?.url.href).toBe("http://localhost:3000/");
+  });
+
+  it.each([
+    {
+      label: "production",
+      environment: {
+        VERCEL_ENV: "production",
+        NODE_ENV: "production",
+        VERCEL_PROJECT_PRODUCTION_URL: "stable.vercel.app",
+        VERCEL_URL: "production-hash.vercel.app",
+      },
+      origin: "https://stable.vercel.app",
+      target: "https://stable.vercel.app/fixtures/good",
+    },
+    {
+      label: "preview",
+      environment: {
+        VERCEL_ENV: "preview",
+        NODE_ENV: "production",
+        VERCEL_PROJECT_PRODUCTION_URL: "stable.vercel.app",
+        VERCEL_URL: "preview-branch.vercel.app",
+      },
+      origin: "https://preview-branch.vercel.app",
+      target: "https://preview-branch.vercel.app/fixtures/good",
+    },
+  ])("derives the $label demo and browser Origin from the selected deployment URL", async ({ environment, origin, target }) => {
+    let observedPlan: AuditPlan | undefined;
+    const response = await handleAuditPost(
+      requestWithJson("https://spoofed.example/api/audit", { url: "ignored", demo: "good" }, { origin }),
+      {
+        environment,
+        limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+        executeAudit: async (plan) => {
+          observedPlan = plan;
+          throw new SafeFetchError("TIMEOUT", "test stop");
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(observedPlan?.targetUrl.href).toBe(target);
+    expect(await streamEvents(response)).toHaveLength(1);
+  });
+
+  it("rejects the stable production Origin during a preview deployment", async () => {
+    const response = await handleAuditPost(
+      requestWithJson("https://spoofed.example/api/audit", { url: "ignored", demo: "good" }, { origin: "https://stable.vercel.app" }),
+      {
+        environment: {
+          VERCEL_ENV: "preview",
+          NODE_ENV: "production",
+          VERCEL_PROJECT_PRODUCTION_URL: "stable.vercel.app",
+          VERCEL_URL: "preview-branch.vercel.app",
+        },
+        limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+      },
+    );
+    expect(response.status).toBe(403);
   });
 });
 

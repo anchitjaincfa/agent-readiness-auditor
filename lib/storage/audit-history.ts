@@ -145,10 +145,7 @@ export function isAuditResult(value: unknown): value is AuditResult {
         !!field &&
         text(field.key, 300) &&
         text(field.label, 500) &&
-        ["string", "number", "boolean"].includes(typeof field.value) ||
-        field?.value === null
-      ) && (
-        !!field &&
+        (["string", "number", "boolean"].includes(typeof field.value) || field.value === null) &&
         typeof field.present === "boolean" &&
         oneOf(field.confidence, ["high", "medium", "low"]) &&
         oneOf(field.visibility, ["machine-readable", "human-only", "missing", "ambiguous"]) &&

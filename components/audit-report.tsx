@@ -237,7 +237,9 @@ export function AuditReport({
     result.findings.find((finding) => finding.fix?.language === "json") ||
     result.findings.find((finding) => finding.fix);
   const safeTarget = safeRescanUrl(result.target.submittedUrl);
-  const executionLabel = result.execution.qualifier === "executed" ? "Executed on owned fixture" : "Inferred from read-only evidence";
+  const executionLabel = result.execution.qualifier === "executed"
+    ? shared ? "Executed result · shared provenance" : "Executed on owned fixture"
+    : "Inferred from read-only evidence";
   const summary = `${result.target.hostname} received ${result.scores.map((score) => `${score.label}: ${score.value ?? "not scored"}/100`).join(" and ")}. ${result.verdict} ${result.findings.length} implementation finding${result.findings.length === 1 ? "" : "s"} were identified. Coverage: ${result.coverage.completedChecks} of ${result.coverage.plannedChecks} planned checks; confidence ${result.coverage.confidence}. ${executionLabel}.`;
 
   async function copy(text: string, label: string) {

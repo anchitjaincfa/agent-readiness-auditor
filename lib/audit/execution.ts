@@ -7,6 +7,16 @@ const FIXTURE_PATHS = {
   broken: "/fixtures/broken",
 } as const;
 
+export const OWNED_FIXTURE_CART_LINE = Object.freeze({
+  sku: "NS-MFP-24-SAGE",
+  variant: "alpine-sage",
+  quantity: "1",
+});
+
+export function ownedFixtureCartBody(): string {
+  return new URLSearchParams(OWNED_FIXTURE_CART_LINE).toString();
+}
+
 export interface AuditPlan {
   submittedUrl: string;
   targetUrl: URL;

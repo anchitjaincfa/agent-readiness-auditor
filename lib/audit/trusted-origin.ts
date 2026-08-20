@@ -33,8 +33,8 @@ export function trustedOriginFromEnv(environment: ServerEnvironment = process.en
   const production = environment.NODE_ENV === "production";
   const candidates: Array<[keyof ServerEnvironment, string | undefined]> = [
     ["NEXT_PUBLIC_SITE_URL", environment.NEXT_PUBLIC_SITE_URL],
-    ["VERCEL_URL", environment.VERCEL_URL],
     ["VERCEL_PROJECT_PRODUCTION_URL", environment.VERCEL_PROJECT_PRODUCTION_URL],
+    ["VERCEL_URL", environment.VERCEL_URL],
   ];
   for (const [source, raw] of candidates) {
     if (!raw?.trim()) continue;

@@ -86,7 +86,18 @@ describe("trusted canonical route origin", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
-  it("validates production and preview environment values", () => {
+  it("uses public-base precedence and validates production environment values", () => {
+    expect(trustedOriginFromEnv({
+      NEXT_PUBLIC_SITE_URL: "https://configured.example",
+      VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
+      VERCEL_URL: "preview-a.vercel.app",
+      NODE_ENV: "production",
+    })?.url.href).toBe("https://configured.example/");
+    expect(trustedOriginFromEnv({
+      VERCEL_PROJECT_PRODUCTION_URL: "production.vercel.app",
+      VERCEL_URL: "preview-a.vercel.app",
+      NODE_ENV: "production",
+    })?.url.href).toBe("https://production.vercel.app/");
     expect(trustedOriginFromEnv({ VERCEL_URL: "preview-a.vercel.app", NODE_ENV: "production" })?.url.href).toBe("https://preview-a.vercel.app/");
     expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "production" })).toBeNull();
     expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "development" })?.url.href).toBe("http://localhost:3000/");
@@ -94,6 +105,35 @@ describe("trusted canonical route origin", () => {
 });
 
 describe("bounded request body and shared rate limit", () => {
+  it("aborts the audit dependency when the response consumer disconnects", async () => {
+    let observedSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    let markAborted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+    const response = await handleAuditPost(
+      requestWithJson("https://auditor.example/api/audit", { url: "https://shop.example/product" }),
+      {
+        environment: productionEnvironment,
+        limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+        executeAudit: async (_plan, _emit, dependencies) => {
+          observedSignal = dependencies?.signal;
+          markStarted();
+          return new Promise<never>((_resolve, reject) => {
+            observedSignal?.addEventListener("abort", () => {
+              markAborted();
+              reject(observedSignal?.reason);
+            }, { once: true });
+          });
+        },
+      },
+    );
+    await started;
+    await response.body?.cancel();
+    await aborted;
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
   it("rejects chunked bodies over 8192 bytes without a Content-Length header", async () => {
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({

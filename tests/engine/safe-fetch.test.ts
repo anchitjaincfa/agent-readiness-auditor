@@ -20,6 +20,25 @@ describe("safe fetch validation", () => {
       .rejects.toMatchObject({ code: "TIMEOUT" });
   });
 
+  it("stops an in-flight transport when its AbortSignal is canceled", async () => {
+    const controller = new AbortController();
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const transport: SafeTransport = async (_target, init) => {
+      expect(init.signal).toBe(controller.signal);
+      markStarted();
+      return new Promise<never>(() => undefined);
+    };
+    const pending = safeFetch("https://shop.example/product", new FetchBudget(), {
+      resolver: publicResolver,
+      transport,
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: "FETCH_BLOCKED", message: expect.stringContaining("canceled") });
+  });
+
   it("revalidates every redirect and never calls transport for a private hop", async () => {
     const seen: string[] = [];
     const transport: SafeTransport = async (target) => {

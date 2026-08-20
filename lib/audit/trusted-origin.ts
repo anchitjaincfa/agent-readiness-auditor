@@ -39,7 +39,10 @@ export function trustedOriginFromEnv(environment: ServerEnvironment = process.en
   for (const [source, raw] of candidates) {
     if (!raw?.trim()) continue;
     const url = parseCandidate(raw.trim(), source, production);
-    if (url) return Object.freeze({ url, [trustedOriginBrand]: true });
+    if (url) {
+      const trusted: TrustedOrigin = { url, [trustedOriginBrand]: true };
+      return Object.freeze(trusted);
+    }
   }
   return null;
 }

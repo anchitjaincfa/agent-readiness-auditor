@@ -225,7 +225,12 @@ export function AuditRunner({
       }
 
       setState("complete");
-      const stored = saveAudit(event.result);
+      let stored: ReturnType<typeof saveAudit> = null;
+      try {
+        stored = saveAudit(event.result);
+      } catch {
+        stored = null;
+      }
       if (!stored) {
         setError({
           code: "INTERNAL",
@@ -358,7 +363,9 @@ export function AuditRunner({
       }
     } catch (caught) {
       if (controllerRef.current !== controller) return;
-      if (controller.signal.aborted) {
+      const cancelledByCaller = controller.signal.aborted;
+      if (!cancelledByCaller) controller.abort();
+      if (cancelledByCaller) {
         setState("cancelled");
         return;
       }

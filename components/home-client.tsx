@@ -53,7 +53,10 @@ export function HomeClient() {
   const [selected, setSelected] = useState<string[]>([]);
 
   useEffect(() => {
-    setHistory(getAuditHistory());
+    const loadHistory = window.setTimeout(() => {
+      setHistory(getAuditHistory());
+    }, 0);
+    return () => window.clearTimeout(loadHistory);
   }, []);
 
   const canCompare = selected.length === 2;

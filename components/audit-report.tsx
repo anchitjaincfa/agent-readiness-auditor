@@ -72,7 +72,6 @@ function AgencyControls({
   const [draft, setDraft] = useState(brand);
   const [note, setNote] = useState("");
 
-  useEffect(() => setDraft(brand), [brand]);
 
   function update(field: keyof AgencyBrand) {
     return (event: ChangeEvent<HTMLInputElement>) => {
@@ -207,7 +206,10 @@ export function AuditReport({
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
 
-  useEffect(() => setBrand(getAgencyBrand()), []);
+  useEffect(() => {
+    const loadBrand = window.setTimeout(() => setBrand(getAgencyBrand()), 0);
+    return () => window.clearTimeout(loadBrand);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -266,7 +268,11 @@ export function AuditReport({
       <div className="report-utility screen-only">
         <Link className="back-link" href="/">← This device history</Link>
         <div className="report-actions">
-          <AgencyControls brand={brand} onChange={setBrand} />
+          <AgencyControls
+            key={`${brand.name}|${brand.accent}|${brand.logoUrl}`}
+            brand={brand}
+            onChange={setBrand}
+          />
           <button className="button button--small button--outline" type="button" onClick={() => window.print()}>Print / Save PDF</button>
           {shareToken ? (
             <button

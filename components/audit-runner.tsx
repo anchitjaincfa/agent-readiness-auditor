@@ -375,8 +375,13 @@ export function AuditRunner({
   }, [demo, initialUrl, router]);
 
   useEffect(() => {
-    void run();
-    return () => controllerRef.current?.abort();
+    const autoStart = window.setTimeout(() => {
+      void run();
+    }, 0);
+    return () => {
+      window.clearTimeout(autoStart);
+      controllerRef.current?.abort();
+    };
   }, [run]);
 
   const completed = traces.filter((trace) => trace.status !== "running").length;

@@ -26,6 +26,12 @@ function bytesToBase64Url(bytes: Uint8Array): string {
     .replace(/=+$/g, "");
 }
 
+function ownedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 function base64UrlToBytes(value: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid share encoding.");
   const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(
@@ -120,7 +126,9 @@ export async function decodeSharePayload(value: string): Promise<AuditResult> {
   }
   const compressed = base64UrlToBytes(value);
   const output = await streamToBytes(
-    new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip")),
+    new Blob([ownedArrayBuffer(compressed)])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip")),
     MAX_DECOMPRESSED_BYTES,
   );
   const parsed: unknown = JSON.parse(new TextDecoder().decode(output));

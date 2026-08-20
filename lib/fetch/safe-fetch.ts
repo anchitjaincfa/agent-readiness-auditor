@@ -2,7 +2,8 @@ import { promises as dns } from "node:dns";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { Readable, Transform } from "node:stream";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { SafeFetchError } from "@/lib/fetch/errors";
@@ -37,7 +38,7 @@ export interface TransportResponse {
 
 export type SafeTransport = (
   target: ValidatedTarget,
-  init: { method: "GET" | "HEAD" | "POST"; headers: Record<string, string>; body?: string; timeoutMs: number; maxBodyBytes: number },
+  init: { method: "GET" | "HEAD" | "POST"; headers: Record<string, string>; body?: string; timeoutMs: number; maxBodyBytes: number; signal?: AbortSignal },
 ) => Promise<TransportResponse>;
 
 export interface SafeFetchOptions {
@@ -50,6 +51,7 @@ export interface SafeFetchOptions {
   hopTimeoutMs?: number;
   resolver?: DnsResolver;
   transport?: SafeTransport;
+  signal?: AbortSignal;
   onHop?: (observation: { url: string; status: number; address: string; redirect: boolean }) => void | Promise<void>;
 }
 
@@ -172,6 +174,12 @@ export function resolveRedirect(current: URL, location: string, sameOrigin?: str
   return next;
 }
 
+function cancellationError(signal?: AbortSignal): SafeFetchError {
+  return signal?.reason instanceof SafeFetchError
+    ? signal.reason
+    : new SafeFetchError("FETCH_BLOCKED", "The audit request was canceled by its client.");
+}
+
 function decoderFor(headers: IncomingHttpHeaders): Transform | null {
   const encoding = String(headers["content-encoding"] ?? "").trim().toLowerCase();
   if (!encoding || encoding === "identity") return null;
@@ -183,6 +191,10 @@ function decoderFor(headers: IncomingHttpHeaders): Transform | null {
 
 export const nodeTransport: SafeTransport = (target, init) =>
   new Promise((resolve, reject) => {
+    if (init.signal?.aborted) {
+      reject(cancellationError(init.signal));
+      return;
+    }
     const request = target.url.protocol === "https:" ? httpsRequest : httpRequest;
     const connectionHostname = target.url.hostname.replace(/^\[/, "").replace(/\]$/, "");
     const pinnedLookup: LookupFunction = (_hostname, options, callback) => {
@@ -205,6 +217,7 @@ export const nodeTransport: SafeTransport = (target, init) =>
         "accept-encoding": "gzip, deflate, br",
       },
       servername: isIP(connectionHostname) ? undefined : connectionHostname,
+      signal: init.signal,
       lookup: pinnedLookup,
       agent: false,
     };
@@ -216,78 +229,115 @@ export const nodeTransport: SafeTransport = (target, init) =>
     const req = request(options, (response) => {
       const status = response.statusCode ?? 0;
       if (init.method === "HEAD" || status === 204 || status === 304) {
+        response.once("error", (error) => reject(
+          error instanceof SafeFetchError ? error : new SafeFetchError("FETCH_BLOCKED", "The target response ended unexpectedly."),
+        ));
         response.resume();
         resolve({ status, headers: response.headers, body: new Uint8Array() });
         return;
       }
+
       let wireBytes = 0;
       const wireCap = Math.max(init.maxBodyBytes, DEFAULT_WIRE_BYTES);
       const wireCounter = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           wireBytes += chunk.byteLength;
-          if (wireBytes > wireCap) callback(rememberSemanticError(new SafeFetchError("TOO_LARGE", "The compressed response exceeded the byte limit.")));
-          else callback(null, chunk);
+          if (wireBytes > wireCap) {
+            const failure = rememberSemanticError(new SafeFetchError("TOO_LARGE", "The compressed response exceeded the byte limit."));
+            response.destroy(failure);
+            callback(failure);
+            return;
+          }
+          callback(null, chunk);
         },
       });
-      let stream: Readable = response.pipe(wireCounter);
+
+      let decoder: Transform | null;
       try {
-        const decoder = decoderFor(response.headers);
-        if (decoder) stream = stream.pipe(decoder);
+        decoder = decoderFor(response.headers);
       } catch (error) {
         const failure = rememberSemanticError(
           error instanceof SafeFetchError
             ? error
             : new SafeFetchError("UNSUPPORTED_CONTENT", "The response decompressor could not be initialized."),
         );
-        response.destroy(failure);
+        response.destroy();
         reject(failure);
         return;
       }
-      void (async () => {
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        try {
-          for await (const rawChunk of stream) {
-            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
-            bytes += chunk.byteLength;
-            if (bytes > init.maxBodyBytes) {
-              const failure = rememberSemanticError(new SafeFetchError("TOO_LARGE", "The decompressed response exceeded the byte limit."));
-              response.destroy(failure);
-              throw failure;
-            }
-            chunks.push(chunk);
-          }
-          resolve({ status, headers: response.headers, body: Buffer.concat(chunks) });
-        } catch (error) {
-          const failure = error instanceof SafeFetchError
-            ? rememberSemanticError(error)
-            : rememberSemanticError(new SafeFetchError("UNSUPPORTED_CONTENT", "The response body could not be decompressed."));
-          reject(failure);
+      decoder?.once("error", () => {
+        if (!firstSemanticError) {
+          rememberSemanticError(new SafeFetchError("UNSUPPORTED_CONTENT", "The response body could not be decompressed."));
         }
-      })();
+      });
+
+      const chunks: Buffer[] = [];
+      let bodyBytes = 0;
+      const collector = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          bodyBytes += chunk.byteLength;
+          if (bodyBytes > init.maxBodyBytes) {
+            const failure = rememberSemanticError(new SafeFetchError("TOO_LARGE", "The decompressed response exceeded the byte limit."));
+            response.destroy(failure);
+            callback(failure);
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+          callback();
+        },
+      });
+
+      const flow = decoder
+        ? pipeline(response, wireCounter, decoder, collector)
+        : pipeline(response, wireCounter, collector);
+      void flow.then(
+        () => resolve({ status, headers: response.headers, body: Buffer.concat(chunks) }),
+        (error: unknown) => {
+          const failure = firstSemanticError
+            ?? rememberSemanticError(error instanceof SafeFetchError
+              ? error
+              : new SafeFetchError("FETCH_BLOCKED", "The response stream ended unexpectedly."));
+          reject(failure);
+        },
+      );
     });
     const timer = setTimeout(() => req.destroy(new SafeFetchError("TIMEOUT", "A network hop exceeded its deadline.")), init.timeoutMs);
     req.once("close", () => clearTimeout(timer));
     req.once("error", (error) => reject(
-      firstSemanticError ?? (error instanceof SafeFetchError ? error : new SafeFetchError("FETCH_BLOCKED", "The target could not be retrieved.")),
+      firstSemanticError
+        ?? (init.signal?.aborted
+          ? cancellationError(init.signal)
+          : error instanceof SafeFetchError
+            ? error
+            : new SafeFetchError("FETCH_BLOCKED", "The target could not be retrieved.")),
     ));
     if (init.body) req.write(init.body);
     req.end();
   });
 
-async function withinDeadline<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+async function withinDeadline<T>(promise: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw cancellationError(signal);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let abortListener: (() => void) | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new SafeFetchError("TIMEOUT", message)), Math.max(1, timeoutMs));
   });
+  const canceled = new Promise<never>((_resolve, reject) => {
+    if (!signal) return;
+    abortListener = () => reject(cancellationError(signal));
+    if (signal.aborted) abortListener();
+    else signal.addEventListener("abort", abortListener, { once: true });
+  });
   try {
-    return await Promise.race([promise, timeout]);
+    return await Promise.race([promise, timeout, canceled]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (signal && abortListener) signal.removeEventListener("abort", abortListener);
   }
 }
 
 export async function safeFetch(rawUrl: string | URL, budget: FetchBudget, options: SafeFetchOptions = {}): Promise<SafeFetchResponse> {
+  if (options.signal?.aborted) throw cancellationError(options.signal);
   const resolver = options.resolver ?? defaultResolver;
   const transport = options.transport ?? nodeTransport;
   const maxRedirects = Math.min(DEFAULT_MAX_REDIRECTS, Math.max(0, options.maxRedirects ?? DEFAULT_MAX_REDIRECTS));
@@ -298,6 +348,7 @@ export async function safeFetch(rawUrl: string | URL, budget: FetchBudget, optio
   const method = options.method ?? "GET";
 
   for (let hop = 0; ; hop += 1) {
+    if (options.signal?.aborted) throw cancellationError(options.signal);
     budget.consume();
     const hopStartedAt = Date.now();
     const hopLimitMs = Math.max(1, Math.min(options.hopTimeoutMs ?? DEFAULT_HOP_MS, budget.remainingMs()));
@@ -306,17 +357,19 @@ export async function safeFetch(rawUrl: string | URL, budget: FetchBudget, optio
       validatePublicUrl(current, resolver),
       hopLimitMs,
       "DNS resolution exceeded the network-hop deadline.",
+      options.signal,
     );
     const elapsedMs = Date.now() - hopStartedAt;
     const timeoutMs = Math.max(1, Math.min(hopLimitMs - elapsedMs, budget.remainingMs()));
     if (timeoutMs <= 1) throw new SafeFetchError("TIMEOUT", "DNS resolution consumed the network-hop deadline.");
-    const response = await transport(validated, {
+    const response = await withinDeadline(transport(validated, {
       method,
       headers: { accept: "text/html,application/xhtml+xml,application/json;q=0.8,*/*;q=0.2", ...(options.headers ?? {}) },
       body: options.body,
       timeoutMs,
       maxBodyBytes: options.maxBodyBytes ?? DEFAULT_BODY_BYTES,
-    });
+      signal: options.signal,
+    }), timeoutMs, "The network hop exceeded its deadline.", options.signal);
     const location = response.headers.location;
     const redirect = response.status >= 300 && response.status < 400 && typeof location === "string";
     await options.onHop?.({ url: current.href, status: response.status, address: validated.pinned.address, redirect });

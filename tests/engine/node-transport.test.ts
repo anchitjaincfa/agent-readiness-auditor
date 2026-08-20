@@ -8,6 +8,12 @@ import { nodeTransport, type ValidatedTarget } from "@/lib/fetch/safe-fetch";
 describe("real Node transport with local fixture server", () => {
   it("streams gzip decompression and enforces the decompressed byte cap", async () => {
     const server = createServer((request, response) => {
+      if (request.url === "/wire") {
+        response.statusCode = 200;
+        response.setHeader("content-type", "application/octet-stream");
+        response.end(Buffer.alloc(2_100_000, 0x77));
+        return;
+      }
       const content = request.url === "/large" ? "x".repeat(4_096) : "compressed fixture";
       response.statusCode = 200;
       response.setHeader("content-type", "text/plain");
@@ -43,6 +49,15 @@ describe("real Node transport with local fixture server", () => {
       })).rejects.toMatchObject({
         code: "TOO_LARGE",
         message: "The decompressed response exceeded the byte limit.",
+      });
+      await expect(nodeTransport(target("/wire"), {
+        method: "GET",
+        headers: {},
+        timeoutMs: 2_000,
+        maxBodyBytes: 2_050_000,
+      })).rejects.toMatchObject({
+        code: "TOO_LARGE",
+        message: "The compressed response exceeded the byte limit.",
       });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

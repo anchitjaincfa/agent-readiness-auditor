@@ -19,11 +19,12 @@ export interface AuditRouteDependencies {
 }
 
 function streamResponse(
-  task: (writer: NdjsonTerminalWriter) => Promise<void>,
+  task: (writer: NdjsonTerminalWriter, signal: AbortSignal) => Promise<void>,
   status = 200,
   extraHeaders: Record<string, string> = {},
 ): Response {
   const encoder = new TextEncoder();
+  const workController = new AbortController();
   let activeWriter: NdjsonTerminalWriter | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -32,13 +33,14 @@ function streamResponse(
         () => controller.close(),
       );
       activeWriter = writer;
-      void task(writer)
+      void task(writer, workController.signal)
         .catch((error: unknown) => {
           if (!writer.hasTerminal && writer.isWritable) writer.write({ type: "error", error: toAuditError(error) });
         })
         .finally(() => writer.finish());
     },
     cancel() {
+      workController.abort(new SafeFetchError("FETCH_BLOCKED", "The response stream was canceled by its client."));
       activeWriter?.disconnect();
     },
   });
@@ -149,8 +151,8 @@ export async function handleAuditPost(request: Request, dependencies: AuditRoute
   }
 
   const executeAudit = dependencies.executeAudit ?? runAudit;
-  return streamResponse(async (writer) => {
-    const result = await executeAudit(plan, (trace) => { writer.write({ type: "trace", trace }); });
+  return streamResponse(async (writer, signal) => {
+    const result = await executeAudit(plan, (trace) => { writer.write({ type: "trace", trace }); }, { signal });
     const terminal: AuditStreamEvent = { type: "result", result };
     writer.write(terminal);
   });

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { AuditResult, AuditStatus, TraceEvent } from "@/types/audit";
 import type { AuditPlan } from "@/lib/audit/execution";
-import { isOwnedFixturePlan, markFixtureCartExecuted } from "@/lib/audit/execution";
+import { isOwnedFixturePlan, markFixtureCartExecuted, ownedFixtureCartBody } from "@/lib/audit/execution";
 import { FetchBudget, safeFetch, type DnsResolver, type SafeTransport } from "@/lib/fetch/safe-fetch";
 import { SafeFetchError } from "@/lib/fetch/errors";
 import { mergeShopifyProducts, parseProductHtml } from "@/lib/parsers/product";
@@ -12,12 +12,18 @@ export interface AuditDependencies {
   resolver?: DnsResolver;
   transport?: SafeTransport;
   now?: () => Date;
+  signal?: AbortSignal;
 }
 
 export type TraceEmitter = (trace: TraceEvent) => void | Promise<void>;
 
+function assertAuditActive(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new SafeFetchError("FETCH_BLOCKED", "The audit was canceled by its client.");
+}
+
 export async function runAudit(plan: AuditPlan, emitTrace: TraceEmitter, dependencies: AuditDependencies = {}): Promise<AuditResult> {
   const now = dependencies.now ?? (() => new Date());
+  assertAuditActive(dependencies.signal);
   const trace: TraceEvent[] = [];
   let traceIndex = 0;
   const observe = async (
@@ -40,11 +46,13 @@ export async function runAudit(plan: AuditPlan, emitTrace: TraceEmitter, depende
   const fetchOptions = {
     resolver: dependencies.resolver,
     transport: dependencies.transport,
+    signal: dependencies.signal,
     onHop: async (hop: { url: string; status: number; address: string; redirect: boolean }) => {
       await observe("retrieval", hop.redirect ? "Validated redirect hop" : "Retrieved target hop", hop.status < 500 ? "pass" : "warn", `${hop.url} returned HTTP ${hop.status} through pinned address ${hop.address}.`, { httpStatus: hop.status, redirect: hop.redirect });
     },
   };
   const page = await safeFetch(plan.targetUrl, budget, fetchOptions);
+  assertAuditActive(dependencies.signal);
   if (page.status < 200 || page.status >= 400) throw new SafeFetchError("FETCH_BLOCKED", `The product page returned HTTP ${page.status}.`);
   const contentType = String(page.headers["content-type"] ?? "").toLowerCase();
   if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
@@ -53,6 +61,7 @@ export async function runAudit(plan: AuditPlan, emitTrace: TraceEmitter, depende
   await observe("safety", "Public address validation", "pass", "Every DNS answer was classified before the socket used one pinned public address.", { requestsUsed: budget.requestsUsed });
 
   let parsed = parseProductHtml(page.text, page.url, now().toISOString(), page.status);
+  assertAuditActive(dependencies.signal);
   parsed.evidence.unshift({
     id: "ev-http",
     source: "http-header",
@@ -109,7 +118,7 @@ export async function runAudit(plan: AuditPlan, emitTrace: TraceEmitter, depende
           method: "POST",
           sameOrigin: plan.targetUrl.origin,
           headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: "fixture=good&quantity=1",
+          body: ownedFixtureCartBody(),
           maxRedirects: 0,
           maxBodyBytes: 100_000,
         });
@@ -133,6 +142,7 @@ export async function runAudit(plan: AuditPlan, emitTrace: TraceEmitter, depende
     skippedChecks.push({ id: "fixture-cart", reason: plan.fixture === "good" ? "No explicit allowlisted cart form was recovered." : "External and broken-fixture targets are read-only." });
   }
 
+  assertAuditActive(dependencies.signal);
   const usableFields = parsed.fields.filter((field) => field.present).length;
   const confidence: AuditResult["coverage"]["confidence"] = usableFields < 2 ? "insufficient" : usableFields < 6 || partial ? "medium" : "high";
   const journeys = buildJourneys(parsed.fields, execution);

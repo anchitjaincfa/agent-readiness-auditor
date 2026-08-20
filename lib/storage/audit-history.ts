@@ -64,12 +64,20 @@ export function isAuditResult(value: unknown): value is AuditResult {
     execution.qualifier === "inferred" &&
     execution.mutationPolicy === "read-only" &&
     execution.verifiedBy === "none";
-  const fixtureExecution =
+  const fixtureInferredExecution =
+    execution.kind === "owned-fixture" &&
+    execution.qualifier === "inferred" &&
+    execution.mutationPolicy === "fixture-only" &&
+    execution.verifiedBy === "server-route-allowlist";
+  const fixtureExecutedExecution =
     execution.kind === "owned-fixture" &&
     execution.qualifier === "executed" &&
     execution.mutationPolicy === "fixture-only" &&
     execution.verifiedBy === "server-route-allowlist";
-  if (!(inferredExecution || fixtureExecution) || !text(execution.statement, 2000)) {
+  if (
+    !(inferredExecution || fixtureInferredExecution || fixtureExecutedExecution) ||
+    !text(execution.statement, 2000)
+  ) {
     return false;
   }
 

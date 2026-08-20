@@ -10,7 +10,7 @@ export function SiteHeader({ compact = false }: { compact?: boolean }) {
         </Link>
         <nav className="site-nav" aria-label="Primary navigation">
           <Link href="/methodology">Methodology</Link>
-          {!compact && <a href="/#pricing">Pricing</a>}
+          {!compact && <Link href="/#pricing">Pricing</Link>}
           <Link className="button button--small button--outline" href="/#audit">
             Run a diagnostic
           </Link>

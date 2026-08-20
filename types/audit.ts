@@ -1,6 +1,5 @@
 export const AUDIT_SCHEMA_VERSION = "1.0.0" as const;
 
-export type AuditMode = "static-inference" | "owned-fixture-execution";
 export type AuditStatus = "complete" | "partial" | "blocked" | "failed";
 export type CheckStatus = "pass" | "warn" | "fail" | "skipped" | "not-tested";
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
@@ -22,7 +21,15 @@ export type ProvenanceSource =
 
 export interface AuditRequest {
   url: string;
-  source?: "user" | "fixture-good" | "fixture-broken";
+  demo?: "good" | "broken";
+}
+
+export interface AuditExecution {
+  kind: "inferred" | "owned-fixture";
+  qualifier: "inferred" | "executed";
+  mutationPolicy: "read-only" | "fixture-only";
+  verifiedBy: "none" | "server-route-allowlist";
+  statement: string;
 }
 
 export interface AuditError {
@@ -32,6 +39,7 @@ export interface AuditError {
     | "FETCH_BLOCKED"
     | "TIMEOUT"
     | "TOO_LARGE"
+    | "RATE_LIMITED"
     | "UNSUPPORTED_CONTENT"
     | "INTERNAL"
     | "NOT_IMPLEMENTED";
@@ -85,7 +93,6 @@ export interface AuditScore {
   label: string;
   value: number | null;
   maxValue: 100;
-  qualifier: "inferred" | "executed";
   components: ScoreComponent[];
 }
 
@@ -149,11 +156,9 @@ export interface AuditTarget {
   hostname: string;
   pageTitle: string | null;
   platform: "shopify" | "woocommerce" | "custom" | "unknown";
-  isOwnedFixture: boolean;
 }
 
 export interface AuditLimitations {
-  transactionExecution: "executed-on-owned-fixture" | "not-executed";
   statements: string[];
 }
 
@@ -162,7 +167,7 @@ export interface AuditResult {
   id: string;
   createdAt: string;
   status: AuditStatus;
-  mode: AuditMode;
+  execution: AuditExecution;
   verdict: string;
   target: AuditTarget;
   coverage: AuditCoverage;

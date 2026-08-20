@@ -72,7 +72,6 @@ function AgencyControls({
   const [draft, setDraft] = useState(brand);
   const [note, setNote] = useState("");
 
-  useEffect(() => setDraft(brand), [brand]);
 
   function update(field: keyof AgencyBrand) {
     return (event: ChangeEvent<HTMLInputElement>) => {
@@ -200,6 +199,7 @@ export function AuditReport({
   shared: boolean;
 }) {
   const [brand, setBrand] = useState<AgencyBrand>(DEFAULT_BRAND);
+  const [brandLoaded, setBrandLoaded] = useState(false);
   const [severity, setSeverity] = useState<Severity | "all">("all");
   const [evidenceFilter, setEvidenceFilter] = useState<EvidenceFilter>("all");
   const [effort, setEffort] = useState<EffortFilter>("all");
@@ -207,16 +207,32 @@ export function AuditReport({
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
 
-  useEffect(() => setBrand(getAgencyBrand()), []);
+  useEffect(() => {
+    const loadBrand = window.setTimeout(() => {
+      try {
+        setBrand(getAgencyBrand());
+      } finally {
+        setBrandLoaded(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(loadBrand);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    void encodeSharePayload(result).then((encoded) => {
-      if (!cancelled) {
-        setShareToken(encoded.value);
-        setShareError(encoded.error);
-      }
-    });
+    void encodeSharePayload(result)
+      .then((encoded) => {
+        if (!cancelled) {
+          setShareToken(encoded.value);
+          setShareError(encoded.error);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setShareToken(null);
+          setShareError("A safe self-contained share link could not be prepared.");
+        }
+      });
     return () => { cancelled = true; };
   }, [result]);
 
@@ -266,7 +282,11 @@ export function AuditReport({
       <div className="report-utility screen-only">
         <Link className="back-link" href="/">← This device history</Link>
         <div className="report-actions">
-          <AgencyControls brand={brand} onChange={setBrand} />
+          {brandLoaded ? (
+            <AgencyControls brand={brand} onChange={setBrand} />
+          ) : (
+            <span className="share-unavailable">Branding loading…</span>
+          )}
           <button className="button button--small button--outline" type="button" onClick={() => window.print()}>Print / Save PDF</button>
           {shareToken ? (
             <button

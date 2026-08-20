@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   getAuditHistory,
@@ -53,7 +53,10 @@ export function HomeClient() {
   const [selected, setSelected] = useState<string[]>([]);
 
   useEffect(() => {
-    setHistory(getAuditHistory());
+    const loadHistory = window.setTimeout(() => {
+      setHistory(getAuditHistory());
+    }, 0);
+    return () => window.clearTimeout(loadHistory);
   }, []);
 
   const canCompare = selected.length === 2;

@@ -1,3 +1,4 @@
+/* eslint-disable @next/next/no-img-element */
 "use client";
 
 import Link from "next/link";
@@ -269,7 +270,7 @@ export function AuditReport({
             <button
               className="button button--small button--outline"
               type="button"
-              onClick={() => void copy(`${window.location.origin}/report?share=${shareToken}`, "Safe share link")}
+              onClick={() => void copy(`${window.location.origin}/report#share=${shareToken}`, "Safe share link")}
             >
               Copy share link
             </button>
@@ -278,7 +279,7 @@ export function AuditReport({
               Share {shareError ? "unavailable" : "checking…"}
             </span>
           )}
-          {safeTarget && (
+          {safeTarget && !shared && (
             <Link className="button button--small button--primary" href={`/scan?url=${encodeURIComponent(safeTarget)}`}>Rescan</Link>
           )}
         </div>
@@ -344,7 +345,8 @@ export function AuditReport({
         <div className="facts-table" role="table" aria-label="Recovered facts and provenance">
           <div className="facts-row facts-row--head" role="row"><span role="columnheader">Field</span><span role="columnheader">Value</span><span role="columnheader">Visibility</span><span role="columnheader">Provenance</span></div>
           {result.fields.map((field) => {
-            const citations = field.evidenceIds.map((id) => evidenceById.get(id)).filter(Boolean);
+            const citations = field.evidenceIds.map((id) => evidenceById.get(id))
+              .filter((item): item is AuditResult["evidence"][number] => item !== undefined);
             return (
               <div className={`facts-row ${field.present ? "" : "facts-row--missing"}`} role="row" key={field.key}>
                 <strong role="cell">{field.label}</strong>

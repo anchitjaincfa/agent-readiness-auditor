@@ -99,9 +99,11 @@ export function ReportShell({
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (share) {
+      const hashToken = new URLSearchParams(window.location.hash.slice(1)).get("share") || "";
+      const shareToken = share || hashToken;
+      if (shareToken) {
         try {
-          const result = await decodeSharePayload(share);
+          const result = await decodeSharePayload(shareToken);
           if (!cancelled) setState({ kind: "report", result, shared: true });
         } catch (error) {
           if (!cancelled) {

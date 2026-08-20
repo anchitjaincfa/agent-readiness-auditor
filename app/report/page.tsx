@@ -15,14 +15,13 @@ export default async function ReportPage({
 }) {
   const params = await searchParams;
   const localId = typeof params.id === "string" ? params.id : "";
-  const share = typeof params.share === "string" ? params.share : "";
   const compare = typeof params.compare === "string" ? params.compare : "";
 
   return (
     <>
       <div className="screen-only"><SiteHeader compact /></div>
       <main id="main-content" className="report-page">
-        <ReportShell localId={localId} share={share} compare={compare} />
+        <ReportShell localId={localId} share="" compare={compare} />
       </main>
     </>
   );

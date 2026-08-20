@@ -1,4 +1,5 @@
 import type { AuditResult } from "@/types/audit";
+import { isAuditResult } from "@/lib/storage/audit-history";
 
 export const MAX_SHARE_PAYLOAD_CHARS = 6 * 1024;
 const MAX_DECOMPRESSED_BYTES = 160 * 1024;
@@ -65,51 +66,6 @@ async function streamToBytes(
   return joined;
 }
 
-function isSafeUrl(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > 2048) return false;
-  try {
-    const url = new URL(value);
-    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
-  } catch {
-    return false;
-  }
-}
-
-function isAuditResult(value: unknown): value is AuditResult {
-  if (!value || typeof value !== "object") return false;
-  const result = value as Partial<AuditResult>;
-  return (
-    result.schemaVersion === "1.0.0" &&
-    typeof result.id === "string" &&
-    typeof result.createdAt === "string" &&
-    ["complete", "partial", "blocked", "failed"].includes(result.status || "") &&
-    typeof result.verdict === "string" &&
-    result.verdict.length <= 4000 &&
-    !!result.execution &&
-    ["inferred", "owned-fixture"].includes(result.execution.kind || "") &&
-    ["inferred", "executed"].includes(result.execution.qualifier || "") &&
-    !!result.target &&
-    isSafeUrl(result.target.submittedUrl) &&
-    isSafeUrl(result.target.finalUrl) &&
-    typeof result.target.hostname === "string" &&
-    result.target.hostname.length <= 255 &&
-    Array.isArray(result.scores) &&
-    result.scores.length <= 4 &&
-    Array.isArray(result.fields) &&
-    result.fields.length <= 100 &&
-    Array.isArray(result.journeys) &&
-    result.journeys.length <= 6 &&
-    Array.isArray(result.findings) &&
-    result.findings.length <= 100 &&
-    Array.isArray(result.evidence) &&
-    result.evidence.length <= 200 &&
-    Array.isArray(result.trace) &&
-    result.trace.length <= 300 &&
-    !!result.limitations &&
-    Array.isArray(result.limitations.statements)
-  );
-}
-
 export async function encodeSharePayload(
   result: AuditResult,
 ): Promise<ShareEncodeResult> {
@@ -122,6 +78,9 @@ export async function encodeSharePayload(
       error: "Secure compact sharing is not supported in this browser.",
     };
   }
+  if (!isAuditResult(result)) {
+    return { value: null, error: "This report failed local schema validation." };
+  }
   try {
     const envelope: ShareEnvelope = { v: 1, result };
     const input = new TextEncoder().encode(JSON.stringify(envelope));
@@ -133,7 +92,7 @@ export async function encodeSharePayload(
     }
     const compressed = await streamToBytes(
       new Blob([input]).stream().pipeThrough(new CompressionStream("gzip")),
-      MAX_SHARE_PAYLOAD_CHARS,
+      MAX_DECOMPRESSED_BYTES,
     );
     const value = bytesToBase64Url(compressed);
     if (value.length > MAX_SHARE_PAYLOAD_CHARS) {

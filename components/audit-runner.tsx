@@ -6,13 +6,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AuditError,
   AuditRequest,
-  AuditResult,
   AuditStreamEvent,
   TraceEvent,
 } from "@/types/audit";
-import { saveAudit } from "@/lib/storage/audit-history";
+import {
+  isAuditResult,
+  saveAudit,
+} from "@/lib/storage/audit-history";
 
 type RunnerState = "preparing" | "running" | "complete" | "cancelled" | "error";
+
+const ERROR_CODES: AuditError["code"][] = [
+  "INVALID_URL",
+  "PRIVATE_NETWORK",
+  "FETCH_BLOCKED",
+  "TIMEOUT",
+  "TOO_LARGE",
+  "RATE_LIMITED",
+  "UNSUPPORTED_CONTENT",
+  "INTERNAL",
+  "NOT_IMPLEMENTED",
+];
 
 function safeExternalUrl(value: string): string | null {
   if (!value || value.length > 2048) return null;
@@ -39,22 +53,8 @@ function isTrace(value: unknown): value is TraceEvent {
     typeof trace.label === "string" &&
     typeof trace.detail === "string" &&
     typeof trace.observedAt === "string" &&
-    ["safety", "retrieval", "extraction", "traversal", "scoring"].includes(trace.phase || "")
-  );
-}
-
-function isResult(value: unknown): value is AuditResult {
-  if (!value || typeof value !== "object") return false;
-  const result = value as Partial<AuditResult>;
-  return (
-    result.schemaVersion === "1.0.0" &&
-    typeof result.verdict === "string" &&
-    !!result.execution &&
-    !!result.target &&
-    typeof result.target.hostname === "string" &&
-    Array.isArray(result.scores) &&
-    Array.isArray(result.findings) &&
-    Array.isArray(result.trace)
+    ["safety", "retrieval", "extraction", "traversal", "scoring"].includes(trace.phase || "") &&
+    ["pass", "warn", "fail", "skipped", "not-tested", "running"].includes(trace.status || "")
   );
 }
 
@@ -64,16 +64,20 @@ function readStreamEvent(value: unknown): AuditStreamEvent | null {
   if (event.type === "trace" && isTrace(event.trace)) {
     return { type: "trace", trace: event.trace };
   }
-  if (event.type === "result" && isResult(event.result)) {
+  if (event.type === "result" && isAuditResult(event.result)) {
     return { type: "result", result: event.result };
   }
   if (event.type === "error" && event.error && typeof event.error === "object") {
     const error = event.error as Partial<AuditError>;
-    if (typeof error.message === "string") {
+    if (
+      typeof error.message === "string" &&
+      typeof error.code === "string" &&
+      ERROR_CODES.includes(error.code as AuditError["code"])
+    ) {
       return {
         type: "error",
         error: {
-          code: error.code || "INTERNAL",
+          code: error.code as AuditError["code"],
           message: error.message,
           recoverable: Boolean(error.recoverable),
         },
@@ -105,7 +109,6 @@ export function AuditRunner({
   const [traces, setTraces] = useState<TraceEvent[]>([]);
   const [error, setError] = useState<AuditError | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
-  const startedRef = useRef(false);
   const terminalRef = useRef(false);
 
   const displayTarget = demo
@@ -122,37 +125,43 @@ export function AuditRunner({
     setState("running");
 
     let terminalSeen = false;
-    const consume = (raw: unknown) => {
-      if (terminalSeen || terminalRef.current) return;
+    const consume = (raw: unknown): boolean => {
+      if (controllerRef.current !== controller) return true;
+      if (terminalSeen || terminalRef.current) return true;
       const event = readStreamEvent(raw);
       if (!event) throw new Error("The audit service returned an invalid event.");
       if (event.type === "trace") {
-        setTraces((current) =>
-          current.some((trace) => trace.id === event.trace.id)
-            ? current
-            : [...current, event.trace],
-        );
-        return;
+        setTraces((current) => {
+          const existing = current.findIndex((trace) => trace.id === event.trace.id);
+          if (existing === -1) return [...current, event.trace];
+          const next = [...current];
+          next[existing] = event.trace;
+          return next;
+        });
+        return false;
       }
+
       terminalSeen = true;
       terminalRef.current = true;
       if (event.type === "error") {
         setError(event.error);
         setState("error");
-        return;
+        return true;
       }
+
       setState("complete");
       const stored = saveAudit(event.result);
       if (!stored) {
         setError({
           code: "INTERNAL",
-          message: "The report completed, but this browser blocked device storage.",
+          message: "The validated report completed, but this browser blocked device storage.",
           recoverable: true,
         });
         setState("error");
-        return;
+        return true;
       }
       router.replace(`/report?id=${encodeURIComponent(stored.localId)}`);
+      return true;
     };
 
     try {
@@ -209,15 +218,19 @@ export function AuditRunner({
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed) continue;
-          consume(JSON.parse(trimmed) as unknown);
+          if (consume(JSON.parse(trimmed) as unknown)) {
+            await reader.cancel();
+            return;
+          }
         }
         if (done) break;
       }
-      if (buffer.trim()) consume(JSON.parse(buffer.trim()) as unknown);
+      if (buffer.trim() && consume(JSON.parse(buffer.trim()) as unknown)) return;
       if (!terminalSeen) {
         throw new Error("The audit stream ended before a result was returned.");
       }
     } catch (caught) {
+      if (controllerRef.current !== controller) return;
       if (controller.signal.aborted) {
         setState("cancelled");
         return;
@@ -235,8 +248,6 @@ export function AuditRunner({
   }, [demo, initialUrl, router]);
 
   useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
     void run();
     return () => controllerRef.current?.abort();
   }, [run]);

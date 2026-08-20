@@ -37,7 +37,10 @@ describe("real Node transport with local fixture server", () => {
         headers: {},
         timeoutMs: 2_000,
         maxBodyBytes: 128,
-      })).rejects.toMatchObject({ code: "TOO_LARGE" });
+      })).rejects.toMatchObject({
+        code: "TOO_LARGE",
+        message: "The decompressed response exceeded the byte limit.",
+      });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -101,6 +101,20 @@ function humanText($: CheerioAPI, selectors: string): string | null {
   return text || null;
 }
 
+function isExplicitCartButtonLabel(value: string): boolean {
+  const label = value.replace(/\s+/g, " ").trim();
+  if (!label || label.length > 96) return false;
+  if (/^buy now$/i.test(label)) return true;
+
+  const tokens = label.split(" ");
+  if (tokens.length < 3 || tokens.length > 12) return false;
+  const descriptor = tokens.slice(1, -2).join(" ");
+  return tokens[0].toLowerCase() === "add"
+    && tokens.at(-2)?.toLowerCase() === "to"
+    && /^(?:cart|bag)$/i.test(tokens.at(-1) ?? "")
+    && descriptor.length <= 80;
+}
+
 export function parseProductHtml(html: string, pageUrl: string, fetchedAt = new Date().toISOString(), status = 200): ParsedProduct {
   if (Buffer.byteLength(html) > MAX_HTML_BYTES) throw new SafeFetchError("TOO_LARGE", "HTML exceeded the parser byte limit.");
   const $ = load(html, { xml: false });
@@ -211,7 +225,12 @@ export function parseProductHtml(html: string, pageUrl: string, fetchedAt = new 
   const quantity = $("input[name='quantity'], select[name='quantity']").first();
   if (quantity.length) offerCandidate("quantity", true, "html", "quantity control", 55, "machine-readable", "high");
   const cartForm = $("form[action]").filter((_index, element) => /cart|checkout/i.test($(element).attr("action") ?? "")).first();
-  const cartButton = $("button, input[type='submit']").filter((_index, element) => /add(?:\s+to)?\s+(?:bag|cart)|buy now/i.test($(element).text() || $(element).attr("value") || "")).first();
+  const cartButton = $("button, input[type=submit]").filter((_index, element) => {
+    const control = $(element);
+    const ariaLabel = control.attr("aria-label")?.trim();
+    const label = ariaLabel || control.text() || control.attr("value") || "";
+    return isExplicitCartButtonLabel(label);
+  }).first();
   if (cartForm.length && cartButton.length) offerCandidate("addToCart", true, "html", "explicit cart form", 70, "machine-readable", "high");
   else if (cartButton.length) offerCandidate("addToCart", true, "html", "unbound cart-like button", 20, "ambiguous", "low");
 

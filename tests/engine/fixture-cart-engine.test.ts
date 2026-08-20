@@ -9,7 +9,7 @@ const FIXTURE_HTML = `<!doctype html><html><head><title>Northstar Meridian Field
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Meridian Field Pack","sku":"NS-MFP-24-SAGE","offers":{"@type":"Offer","price":"148.00","priceCurrency":"USD","availability":"https://schema.org/InStock"}}</script>
 </head><body><main><h1>Meridian Field Pack</h1><form action="/fixtures/cart" method="post">
 <select name="variant"><option value="alpine-sage">Alpine Sage</option></select>
-<input name="quantity" type="number" value="1"><button type="submit">Add to cart</button>
+<input name="quantity" type="number" value="1"><button type="submit">Add Meridian Field Pack to cart</button>
 </form></main></body></html>`;
 
 const publicResolver: DnsResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -45,6 +45,8 @@ describe("owned fixture cart contract", () => {
 
     const result = await runAudit(plan, () => undefined, { resolver: publicResolver, transport, signal: controller.signal });
     expect(observedCartBody).toBe(ownedFixtureCartBody());
+    expect(result.fields.find((field) => field.key === "addToCart")).toMatchObject({ present: true, visibility: "machine-readable" });
+    expect(result.findings.some((finding) => finding.id === "blocked-cart")).toBe(false);
     expect(result.execution).toMatchObject({ kind: "owned-fixture", qualifier: "executed" });
     expect(result.evidence.some((item) => item.source === "fixture-execution")).toBe(true);
   });

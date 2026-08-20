@@ -31,7 +31,10 @@ describe("real Node transport with local fixture server", () => {
         timeoutMs: 2_000,
         maxBodyBytes: 1_024,
       });
+      expect(response.status).toBe(200);
+      expect(response.headers["content-encoding"]).toBe("gzip");
       expect(Buffer.from(response.body).toString("utf8")).toBe("compressed fixture");
+      expect(response.body.byteLength).toBe(Buffer.byteLength("compressed fixture"));
       await expect(nodeTransport(target("/large"), {
         method: "GET",
         headers: {},

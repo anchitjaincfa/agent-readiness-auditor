@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+
+import { handleAuditPost } from "@/app/api/audit/route";
+import type { AuditPlan } from "@/lib/audit/execution";
+import { createInstanceRateLimiter } from "@/lib/audit/rate-limit";
+import { trustedOriginFromEnv } from "@/lib/audit/trusted-origin";
+import { SafeFetchError } from "@/lib/fetch/errors";
+
+const productionEnvironment = {
+  NEXT_PUBLIC_SITE_URL: "https://auditor.example",
+  NODE_ENV: "production",
+} as const;
+
+function requestWithJson(url: string, value: unknown, headers: Record<string, string> = {}): Request {
+  return new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(value),
+  });
+}
+
+async function streamEvents(response: Response): Promise<Array<Record<string, unknown>>> {
+  return (await response.text()).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("trusted canonical route origin", () => {
+  it("constructs a demo from server environment despite spoofed request URL and Host", async () => {
+    let observedPlan: AuditPlan | undefined;
+    const response = await handleAuditPost(
+      requestWithJson("https://attacker.example/api/audit", { url: "https://evil.example/fixtures/good", demo: "good" }, {
+        host: "attacker.example",
+        origin: "https://auditor.example",
+      }),
+      {
+        environment: productionEnvironment,
+        limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+        executeAudit: async (plan) => {
+          observedPlan = plan;
+          throw new SafeFetchError("TIMEOUT", "test stop");
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(observedPlan?.targetUrl.href).toBe("https://auditor.example/fixtures/good");
+    expect(observedPlan?.execution.kind).toBe("owned-fixture");
+    expect(await streamEvents(response)).toHaveLength(1);
+  });
+
+  it("allows curl-style external audits without Origin or a configured demo origin", async () => {
+    let observedPlan: AuditPlan | undefined;
+    const response = await handleAuditPost(
+      requestWithJson("https://spoofed-host.example/api/audit", { url: "https://shop.example/product" }),
+      {
+        environment: { NODE_ENV: "production" },
+        limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+        executeAudit: async (plan) => {
+          observedPlan = plan;
+          throw new SafeFetchError("TIMEOUT", "test stop");
+        },
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(observedPlan?.execution.kind).toBe("inferred");
+    expect(observedPlan?.targetUrl.href).toBe("https://shop.example/product");
+    expect(await streamEvents(response)).toHaveLength(1);
+  });
+
+  it("fails demos safely when no canonical environment origin is available", async () => {
+    const response = await handleAuditPost(
+      requestWithJson("https://attacker.example/api/audit", { url: "https://attacker.example/fixtures/good", demo: "good" }),
+      { environment: { NODE_ENV: "production" }, limiter: createInstanceRateLimiter({ maxRequests: 100 }) },
+    );
+    expect(response.status).toBe(403);
+    expect(await streamEvents(response)).toEqual([
+      expect.objectContaining({ type: "error", error: expect.objectContaining({ code: "FETCH_BLOCKED" }) }),
+    ]);
+  });
+
+  it("rejects browser Origin against the canonical environment, not the Host", async () => {
+    const response = await handleAuditPost(
+      requestWithJson("https://auditor.example/api/audit", { url: "https://example.com" }, { host: "auditor.example", origin: "https://evil.example" }),
+      { environment: productionEnvironment, limiter: createInstanceRateLimiter({ maxRequests: 100 }) },
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("content-type")).toBe("application/x-ndjson; charset=utf-8");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("validates production and preview environment values", () => {
+    expect(trustedOriginFromEnv({ VERCEL_URL: "preview-a.vercel.app", NODE_ENV: "production" })?.url.href).toBe("https://preview-a.vercel.app/");
+    expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "production" })).toBeNull();
+    expect(trustedOriginFromEnv({ NEXT_PUBLIC_SITE_URL: "http://localhost:3000", NODE_ENV: "development" })?.url.href).toBe("http://localhost:3000/");
+  });
+});
+
+describe("bounded request body and shared rate limit", () => {
+  it("rejects chunked bodies over 8192 bytes without a Content-Length header", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("x".repeat(5_000)));
+        controller.enqueue(encoder.encode("y".repeat(4_000)));
+        controller.close();
+      },
+    });
+    const request = new Request("https://auditor.example/api/audit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
+    const response = await handleAuditPost(request, {
+      environment: productionEnvironment,
+      limiter: createInstanceRateLimiter({ maxRequests: 100 }),
+    });
+    expect(response.status).toBe(413);
+    expect(await streamEvents(response)).toHaveLength(1);
+  });
+
+  it("uses one conservative instance bucket even when X-Forwarded-For is spoofed", async () => {
+    const limiter = createInstanceRateLimiter({ maxRequests: 2, windowMs: 60_000 });
+    const statuses: number[] = [];
+    let retryAfter: string | null = null;
+    for (const forwarded of ["1.1.1.1", "8.8.8.8", "203.0.113.10"]) {
+      const response = await handleAuditPost(
+        requestWithJson("https://auditor.example/api/audit", {}, { "x-forwarded-for": forwarded }),
+        { environment: productionEnvironment, limiter },
+      );
+      statuses.push(response.status);
+      if (response.status === 429) retryAfter = response.headers.get("retry-after");
+      await response.text();
+    }
+    expect(statuses).toEqual([400, 400, 429]);
+    expect(retryAfter).toMatch(/^\d+$/);
+  });
+});

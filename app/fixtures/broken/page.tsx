@@ -1,3 +1,4 @@
+import Link from "next/link";
 import styles from "./broken.module.css";
 
 type Props = { searchParams: Promise<{ regressed?: string | string[] }> };
@@ -28,7 +29,7 @@ export default async function BrokenFixturePage({ searchParams }: Props) {
           <p className={styles.note}>Questions? Read the room, then the field notes.</p>
         </section>
       </main>
-      <footer className={styles.footer}><p>Fogline Goods is a deliberately machine-hostile audit fixture.</p><a href="/">Back to the auditor</a></footer>
+      <footer className={styles.footer}><p>Fogline Goods is a deliberately machine-hostile audit fixture.</p><Link href="/">Back to the auditor</Link></footer>
     </div>
   );
 }

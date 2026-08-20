@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import styles from "./good.module.css";
 
 export const metadata: Metadata = {
@@ -160,7 +161,7 @@ export default function GoodFixturePage() {
           </section>
         </main>
 
-        <footer className={styles.storeFooter}><p>Northstar Supply is a fictional storefront built for safe audit testing.</p><a href="/">Return to Agent Readiness Auditor</a></footer>
+        <footer className={styles.storeFooter}><p>Northstar Supply is a fictional storefront built for safe audit testing.</p><Link href="/">Return to Agent Readiness Auditor</Link></footer>
       </div>
     </>
   );

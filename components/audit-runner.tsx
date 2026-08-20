@@ -225,7 +225,7 @@ export function AuditRunner({
       }
 
       setState("complete");
-      let stored: ReturnType<typeof saveAudit> = null;
+      let stored: ReturnType<typeof saveAudit> | null = null;
       try {
         stored = saveAudit(event.result);
       } catch {

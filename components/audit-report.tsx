@@ -209,8 +209,11 @@ export function AuditReport({
 
   useEffect(() => {
     const loadBrand = window.setTimeout(() => {
-      setBrand(getAgencyBrand());
-      setBrandLoaded(true);
+      try {
+        setBrand(getAgencyBrand());
+      } finally {
+        setBrandLoaded(true);
+      }
     }, 0);
     return () => window.clearTimeout(loadBrand);
   }, []);

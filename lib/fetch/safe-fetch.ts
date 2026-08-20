@@ -201,6 +201,11 @@ export const nodeTransport: SafeTransport = (target, init) =>
       lookup: (_hostname, _options, callback) => callback(null, target.pinned.address, target.pinned.family),
       agent: false,
     };
+    let firstSemanticError: SafeFetchError | undefined;
+    const rememberSemanticError = (error: SafeFetchError): SafeFetchError => {
+      firstSemanticError ??= error;
+      return firstSemanticError;
+    };
     const req = request(options, (response) => {
       const status = response.statusCode ?? 0;
       if (init.method === "HEAD" || status === 204 || status === 304) {
@@ -213,7 +218,7 @@ export const nodeTransport: SafeTransport = (target, init) =>
       const wireCounter = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           wireBytes += chunk.byteLength;
-          if (wireBytes > wireCap) callback(new SafeFetchError("TOO_LARGE", "The compressed response exceeded the byte limit."));
+          if (wireBytes > wireCap) callback(rememberSemanticError(new SafeFetchError("TOO_LARGE", "The compressed response exceeded the byte limit.")));
           else callback(null, chunk);
         },
       });
@@ -222,8 +227,13 @@ export const nodeTransport: SafeTransport = (target, init) =>
         const decoder = decoderFor(response.headers);
         if (decoder) stream = stream.pipe(decoder);
       } catch (error) {
-        response.destroy();
-        reject(error);
+        const failure = rememberSemanticError(
+          error instanceof SafeFetchError
+            ? error
+            : new SafeFetchError("UNSUPPORTED_CONTENT", "The response decompressor could not be initialized."),
+        );
+        response.destroy(failure);
+        reject(failure);
         return;
       }
       void (async () => {
@@ -234,20 +244,26 @@ export const nodeTransport: SafeTransport = (target, init) =>
             const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array);
             bytes += chunk.byteLength;
             if (bytes > init.maxBodyBytes) {
-              response.destroy();
-              throw new SafeFetchError("TOO_LARGE", "The decompressed response exceeded the byte limit.");
+              const failure = rememberSemanticError(new SafeFetchError("TOO_LARGE", "The decompressed response exceeded the byte limit."));
+              response.destroy(failure);
+              throw failure;
             }
             chunks.push(chunk);
           }
           resolve({ status, headers: response.headers, body: Buffer.concat(chunks) });
         } catch (error) {
-          reject(error);
+          const failure = error instanceof SafeFetchError
+            ? rememberSemanticError(error)
+            : rememberSemanticError(new SafeFetchError("UNSUPPORTED_CONTENT", "The response body could not be decompressed."));
+          reject(failure);
         }
       })();
     });
     const timer = setTimeout(() => req.destroy(new SafeFetchError("TIMEOUT", "A network hop exceeded its deadline.")), init.timeoutMs);
     req.once("close", () => clearTimeout(timer));
-    req.once("error", (error) => reject(error instanceof SafeFetchError ? error : new SafeFetchError("FETCH_BLOCKED", "The target could not be retrieved.")));
+    req.once("error", (error) => reject(
+      firstSemanticError ?? (error instanceof SafeFetchError ? error : new SafeFetchError("FETCH_BLOCKED", "The target could not be retrieved.")),
+    ));
     if (init.body) req.write(init.body);
     req.end();
   });
